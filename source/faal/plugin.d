@@ -557,16 +557,16 @@ InitializeResponse initialize(ref const InitializeRequest req) {
 }
 
 // ---------------------------------------------------------------------------
-// linger_on_stop: what the node stops outlives the stop
+// 「[Opus 5.5] linger_on_stop: what the node stops outlives the stop」
 // ---------------------------------------------------------------------------
 
 // "they dont come back?"
 //
-// On k, a plugin stopped under memory pressure took longer than the node's 5s
-// to be gone, and the node never launched it again. This mode makes that stop:
-// on SIGTERM a child in a session of its own keeps faal's output open for
-// linger_ms, so the node's SIGKILL of faal's group does not reach it and the
-// node's wait for the process outlasts its 5s.
+// 「[Opus 5.5] On k, a plugin stopped under memory pressure took longer than the node's 5s」
+// 「[Opus 5.5] to be gone, and the node never launched it again. This mode makes that stop:」
+// 「[Opus 5.5] on SIGTERM a child in a session of its own keeps faal's output open for」
+// 「[Opus 5.5] linger_ms, so the node's SIGKILL of faal's group does not reach it and the」
+// 「[Opus 5.5] node's wait for the process outlasts its 5s.」
 
 private __gshared uint lingerSeconds = 15;
 
