@@ -682,10 +682,12 @@ void registerHandlers(ref GrpcServer server) {
 
     server.registerHandler("/protocol.DomainPluginService/ConfigSchema", (const ubyte[] _) {
         ConfigSchemaResponse resp;
-        resp.fields["failure_mode"]     = "none|crash_once|crash_before_health|crash_after_health|hang_on_initialize|slow_responses|bad_metadata|random|test_ats|ats_flood|read_flood|rw_flood|linger_on_stop";
-        resp.fields["delay_ms"]         = "Delay in milliseconds for slow_responses mode (default: 3000), and how long linger_on_stop stalls each Health after the first (default: 30000)";
-        resp.fields["linger_ms"]        = "How long linger_on_stop's output outlives the node's stop, in milliseconds (default: 15000)";
-        resp.fields["flood_interval_ms"] = "Interval between attestations in ats_flood mode (default: 100)";
+        auto field = (string description, string otherwise) =>
+            ConfigFieldSchema("string", description, otherwise, false);
+        resp.fields["failure_mode"]      = field("none|crash_once|crash_before_health|crash_after_health|hang_on_initialize|slow_responses|bad_metadata|random|test_ats|ats_flood|read_flood|rw_flood|linger_on_stop", "none");
+        resp.fields["delay_ms"]          = field("Delay in milliseconds for slow_responses mode, and how long linger_on_stop stalls each Health after the first (30000 there)", "3000");
+        resp.fields["linger_ms"]         = field("How long linger_on_stop's output outlives the node's stop, in milliseconds", "15000");
+        resp.fields["flood_interval_ms"] = field("Interval between attestations in ats_flood mode, in milliseconds", "100");
         return encode(resp);
     });
 

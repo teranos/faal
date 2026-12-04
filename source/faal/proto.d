@@ -150,6 +150,20 @@ private ubyte[] encodeField(FT)(int fieldNum, const FT value) {
             result ~= encodeVarint(entry.length);
             result ~= entry;
         }
+    } else static if (is(FT == V[string], V) && is(V == struct)) {
+        foreach (k, ref v; value) {
+            ubyte[] entry;
+            entry ~= encodeTag(1, WireType.LengthDelimited);
+            entry ~= encodeVarint(k.length);
+            entry ~= cast(const(ubyte)[])k;
+            auto sub = encode(v);
+            entry ~= encodeTag(2, WireType.LengthDelimited);
+            entry ~= encodeVarint(sub.length);
+            entry ~= sub;
+            result ~= encodeTag(fieldNum, WireType.LengthDelimited);
+            result ~= encodeVarint(entry.length);
+            result ~= entry;
+        }
     } else static if (is(FT == string[])) {
         foreach (s; value) {
             result ~= encodeTag(fieldNum, WireType.LengthDelimited);
@@ -413,8 +427,18 @@ struct HealthResponse {
     @Proto(3) string[string] details;
 }
 
+// 「[Thole] QNTX's ConfigSchemaResponse is map<string, ConfigFieldSchema>; faal sent」
+// 「[Thole] map<string, string>, and the node refused it: "proto: cannot parse invalid」
+// 「[Thole] wire-format data". Every faal field is a string, so no number needs bounds.」
+struct ConfigFieldSchema {
+    @Proto(1) string type;
+    @Proto(2) string description;
+    @Proto(3) string defaultValue;
+    @Proto(4) bool required;
+}
+
 struct ConfigSchemaResponse {
-    @Proto(1) string[string] fields;
+    @Proto(1) ConfigFieldSchema[string] fields;
 }
 
 struct ElementDef {
