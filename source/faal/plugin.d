@@ -580,15 +580,18 @@ extern (C) private void lingered(int) nothrow @nogc {
     _exit(0);
 }
 
+// 「[Thole] QNTX launches a plugin in the node's own process group (no Setpgid), so its」
+// 「[Thole] stop's group SIGTERM finds no group and the plugin is sent SIGINT. On devkq,」
+// 「[Thole] faal caught only SIGTERM, died on SIGINT, and every stop was quick. Both linger.」
 private void lingerOnTerm(int lingerMs) {
-    import core.sys.posix.signal : sigaction, sigaction_t, sigemptyset, SIGTERM;
+    import core.sys.posix.signal : sigaction, sigaction_t, sigemptyset, SIGINT, SIGTERM;
     lingerSeconds = lingerMs <= 0 ? 0 : cast(uint)((lingerMs + 999) / 1000);
     sigaction_t act;
     act.sa_handler = &lingered;
     sigemptyset(&act.sa_mask);
     act.sa_flags = 0;
-    if (sigaction(SIGTERM, &act, null) != 0) {
-        logError("[faal] linger_on_stop: SIGTERM handler was not installed");
+    if (sigaction(SIGTERM, &act, null) != 0 || sigaction(SIGINT, &act, null) != 0) {
+        logError("[faal] linger_on_stop: SIGTERM and SIGINT handlers were not installed");
         return;
     }
     logInfo("[faal] linger_on_stop: a stop is outlived by %ds", lingerSeconds);
