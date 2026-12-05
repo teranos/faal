@@ -30,6 +30,7 @@ enum FailureMode {
     ats_flood,           // continuously create attestations on a timer
     read_flood,          // continuously query attestations on a timer
     rw_flood,            // interspersed reads and writes on a timer
+    linger_on_stop,      // stall Health after the first, and outlive the node's stop
 }
 
 // ---------------------------------------------------------------------------
@@ -43,6 +44,7 @@ struct PluginState {
     bool initialized = false;
     string[string] config;
     int rpcCount = 0;            // total RPCs served, for random mode seeding
+    int lingerMs = 15000;        // how long linger_on_stop's output outlives a stop
 }
 
 private __gshared PluginState state;
@@ -64,6 +66,7 @@ private FailureMode parseMode(string s) {
     if (s == "ats_flood")           return FailureMode.ats_flood;
     if (s == "read_flood")          return FailureMode.read_flood;
     if (s == "rw_flood")            return FailureMode.rw_flood;
+    if (s == "linger_on_stop")      return FailureMode.linger_on_stop;
     return FailureMode.none;
 }
 
@@ -152,6 +155,17 @@ private bool applyFailure(string rpcName) {
 
         case FailureMode.rw_flood:
             return false; // handled in initialize()
+
+        case FailureMode.linger_on_stop:
+            if (rpcName == "Health") {
+                if (!state.healthResponded) {
+                    state.healthResponded = true;
+                    return false; // the first Health is answered: it loads
+                }
+                logInfo("[faal] linger_on_stop: stalling %s for %dms", rpcName, state.delayMs);
+                Thread.sleep(dur!"msecs"(state.delayMs));
+            }
+            return false;
     }
 }
 
@@ -169,6 +183,7 @@ private string modeStr(FailureMode m) {
         case FailureMode.ats_flood:           return "ats_flood";
         case FailureMode.read_flood:          return "read_flood";
         case FailureMode.rw_flood:            return "rw_flood";
+        case FailureMode.linger_on_stop:      return "linger_on_stop";
     }
 }
 
@@ -222,6 +237,19 @@ InitializeResponse initialize(ref const InitializeRequest req) {
         } catch (Exception) {
             state.delayMs = 3000;
         }
+    }
+
+    if (state.mode == FailureMode.linger_on_stop) {
+        import std.conv : to;
+        if ("delay_ms" !in state.config) state.delayMs = 30000;
+        if ("linger_ms" in state.config) {
+            try {
+                state.lingerMs = state.config["linger_ms"].to!int;
+            } catch (Exception) {
+                state.lingerMs = 15000;
+            }
+        }
+        lingerOnTerm(state.lingerMs);
     }
 
     logInfo("[faal] Initialize: mode=%s delay=%dms", modeStr(state.mode), state.delayMs);
@@ -528,6 +556,47 @@ InitializeResponse initialize(ref const InitializeRequest req) {
     return resp;
 }
 
+// ---------------------------------------------------------------------------
+// 「[Opus 5.5] linger_on_stop: what the node stops outlives the stop」
+// ---------------------------------------------------------------------------
+
+// "they dont come back?"
+//
+// 「[Opus 5.5] On k, a plugin stopped under memory pressure took longer than the node's 5s」
+// 「[Opus 5.5] to be gone, and the node never launched it again. This mode makes that stop:」
+// 「[Opus 5.5] on SIGTERM a child in a session of its own keeps faal's output open for」
+// 「[Opus 5.5] linger_ms, so the node's SIGKILL of faal's group does not reach it and the」
+// 「[Opus 5.5] node's wait for the process outlasts its 5s.」
+
+private __gshared uint lingerSeconds = 15;
+
+extern (C) private void lingered(int) nothrow @nogc {
+    import core.sys.posix.unistd : fork, setsid, sleep, _exit;
+    if (fork() == 0) {
+        setsid();
+        sleep(lingerSeconds);
+        _exit(0);
+    }
+    _exit(0);
+}
+
+// 「[Thole] QNTX launches a plugin in the node's own process group (no Setpgid), so its」
+// 「[Thole] stop's group SIGTERM finds no group and the plugin is sent SIGINT. On devkq,」
+// 「[Thole] faal caught only SIGTERM, died on SIGINT, and every stop was quick. Both linger.」
+private void lingerOnTerm(int lingerMs) {
+    import core.sys.posix.signal : sigaction, sigaction_t, sigemptyset, SIGINT, SIGTERM;
+    lingerSeconds = lingerMs <= 0 ? 0 : cast(uint)((lingerMs + 999) / 1000);
+    sigaction_t act;
+    act.sa_handler = &lingered;
+    sigemptyset(&act.sa_mask);
+    act.sa_flags = 0;
+    if (sigaction(SIGTERM, &act, null) != 0 || sigaction(SIGINT, &act, null) != 0) {
+        logError("[faal] linger_on_stop: SIGTERM and SIGINT handlers were not installed");
+        return;
+    }
+    logInfo("[faal] linger_on_stop: a stop is outlived by %ds", lingerSeconds);
+}
+
 void shutdown() {
     logInfo("[faal] Shutdown");
     state.initialized = false;
@@ -616,9 +685,12 @@ void registerHandlers(ref GrpcServer server) {
 
     server.registerHandler("/protocol.DomainPluginService/ConfigSchema", (const ubyte[] _) {
         ConfigSchemaResponse resp;
-        resp.fields["failure_mode"]     = "none|crash_once|crash_before_health|crash_after_health|hang_on_initialize|slow_responses|bad_metadata|random|test_ats|ats_flood|read_flood|rw_flood";
-        resp.fields["delay_ms"]         = "Delay in milliseconds for slow_responses mode (default: 3000)";
-        resp.fields["flood_interval_ms"] = "Interval between attestations in ats_flood mode (default: 100)";
+        auto field = (string description, string otherwise) =>
+            ConfigFieldSchema("string", description, otherwise, false);
+        resp.fields["failure_mode"]      = field("none|crash_once|crash_before_health|crash_after_health|hang_on_initialize|slow_responses|bad_metadata|random|test_ats|ats_flood|read_flood|rw_flood|linger_on_stop", "none");
+        resp.fields["delay_ms"]          = field("Delay in milliseconds for slow_responses mode, and how long linger_on_stop stalls each Health after the first (30000 there)", "3000");
+        resp.fields["linger_ms"]         = field("How long linger_on_stop's output outlives the node's stop, in milliseconds", "15000");
+        resp.fields["flood_interval_ms"] = field("Interval between attestations in ats_flood mode, in milliseconds", "100");
         return encode(resp);
     });
 
@@ -659,4 +731,9 @@ private HTTPResponse jsonResponse(int status, string body_) {
 private string intToStr(int n) {
     import std.conv : to;
     return n.to!string;
+}
+
+unittest {
+    assert(parseMode("linger_on_stop") == FailureMode.linger_on_stop);
+    assert(modeStr(FailureMode.linger_on_stop) == "linger_on_stop");
 }
